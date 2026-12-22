@@ -36,12 +36,14 @@ _DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "config.jso
 # the calibrator first.  We use the actual device rate queried above so the
 # fallback is already correct for 44.1 kHz-native hardware.
 _FALLBACK = {
-    "f_start": 4_000,
-    "f_end": 8_000,
+    "f_start": 12_000.0,
+    "f_end": min(16_000.0, float(int(_DEVICE_RATE * 0.45))),
     "sample_rate": _DEVICE_RATE,
+    "signal_mode": "log_chirp",
+    "gain": 0.35,
     "calibrated": False,
     "latency_s": 0.0,
-    "note": f"built-in fallback (4-8 kHz @ {_DEVICE_RATE} Hz) — run freq_response_test.py to auto-calibrate",
+    "note": f"built-in fallback (12-16 kHz @ {_DEVICE_RATE} Hz) — run freq_response_test.py to auto-calibrate",
 }
 
 
