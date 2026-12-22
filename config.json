@@ -1,7 +1,38 @@
 {
-  "f_start": 4000.0,
-  "f_end": 8000.0,
-  "sample_rate": 48000,
-  "calibrated": false,
-  "note": "built-in fallback (4-8 kHz) — run freq_response_test.py to auto-calibrate"
+  "f_start": 12000.0,
+  "f_end": 16000.0,
+  "sample_rate": 44100,
+  "signal_mode": "log_chirp",
+  "gain": 0.35,
+  "calibrated": true,
+  "latency_s": 0.2613832199546485,
+  "note": "auto-calibrated on 2026-12-22 13:46:27 - best high-edge band 12.0-16.0 kHz",
+  "band_centres_hz": [
+    7000.0,
+    9000.0,
+    11000.0,
+    13000.0,
+    15000.0,
+    17000.0,
+    19000.0
+  ],
+  "band_energies": [
+    2.718808113957857,
+    3.712645950792704,
+    3.804525047291798,
+    1.3263503382954647,
+    0.7292299721609147,
+    0.33509589465544815,
+    0.11165015255224664
+  ],
+  "noise_energies": [
+    0.005510473069621147,
+    0.005516669707406604,
+    0.005633766423836673,
+    0.005784943406901978,
+    0.0069519721672346175,
+    0.00792947295824121,
+    0.009365431597998094
+  ],
+  "best_window_index": 3
 }

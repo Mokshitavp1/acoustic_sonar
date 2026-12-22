@@ -57,32 +57,37 @@ from chirp_generator import generate_chirp  # noqa: E402
 SAMPLE_RATE: int = query_device_sample_rate()
 print(f"[calibrator] Device sample rate: {SAMPLE_RATE} Hz")
 
-SWEEP_F_START = 2_000        # Hz  — bottom of the audible probe sweep
-SWEEP_F_END = 12_000         # Hz  — top  (well within any laptop speaker/mic)
+SWEEP_F_START = 6_000        # Hz  — lower bound of calibration probe
+SWEEP_F_END = min(20_000, int(SAMPLE_RATE * 0.46))  # stay safely below Nyquist
 SWEEP_DURATION_SEC = 1.0     # long enough for a clean FFT of narrow bands
-RECORD_DURATION_SEC = 1.3    # record a little longer than the sweep
+RECORD_DURATION_SEC = 1.2    # record a little longer than the sweep
+NOISE_RECORD_SEC = 0.5       # ambient noise baseline before playing the sweep
 
 BAND_WIDTH_HZ = 2_000        # width of each analysis band (Hz)
 WINDOW_BANDS = 2             # number of consecutive bands in the chosen window
                               # -> total chirp bandwidth = BAND_WIDTH_HZ x WINDOW_BANDS = 4 kHz
 
-# A band is "good" if its energy >= THRESHOLD_FACTOR x median band energy.
-THRESHOLD_FACTOR = 0.35
+# A band is "good" if its energy >= SNR_FACTOR x ambient noise floor in that band
+# AND >= THRESHOLD_FACTOR x median sweep band energy.
+SNR_FACTOR = 3.0
+THRESHOLD_FACTOR = 0.20
 
-# When comparing candidate windows, prefer the one with the highest total
-# energy (no high-freq bias — in the audible range we just want the best band).
-PREFER_HIGH_FACTOR = 0.90
+# Prefer the *highest-frequency* valid window whose energy is at least
+# prefer_high_factor of the best valid window (least audible on this laptop).
+PREFER_HIGH_FACTOR = 0.25
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "config.json")
 
-# Sensible fallback: 4-8 kHz works on every modern laptop.
-# Rate is filled in at runtime after the device query above.
+# Sensible fallback: 12-16 kHz is near the upper edge of hearing yet still
+# reproduced by most laptop speakers and microphones.
 FALLBACK_CONFIG = {
-    "f_start": 4_000,
-    "f_end": 8_000,
+    "f_start": 12_000.0,
+    "f_end": min(16_000.0, float(int(SAMPLE_RATE * 0.45))),
     "sample_rate": SAMPLE_RATE,
+    "signal_mode": "log_chirp",
+    "gain": 0.35,
     "calibrated": False,
-    "note": "fallback — calibration did not find a good band",
+    "note": "fallback — calibration did not find a high-edge band (run freq_response_test.py)",
 }
 
 
@@ -129,12 +134,20 @@ def find_best_window(
     window_bands: int,
     threshold_factor: float,
     prefer_high_factor: float,
+    noise_energies: np.ndarray = None,
+    snr_factor: float = SNR_FACTOR,
 ):
     """
-    Among all consecutive ``window_bands``-wide windows, return the one that:
+    Among all consecutive ``window_bands``-wide windows, return the *highest-
+    frequency* window that:
       - has ALL bands above ``threshold_factor x median energy``
-      - is the *highest-frequency* such window whose energy is at least
-        ``prefer_high_factor`` of the single best (by total energy) window.
+      - if ``noise_energies`` is provided, has ALL bands above
+        ``snr_factor x noise_energies``
+      - has total energy >= ``prefer_high_factor x best_score``
+
+    Choosing the highest valid window keeps the sonar pulse near the upper
+    edge of human hearing (less annoying) while staying reliable on the
+    current laptop's speaker and mic.
 
     Returns (f_start, f_end, window_index) or (None, None, None) on failure.
     """
@@ -143,7 +156,9 @@ def find_best_window(
         return None, None, None
 
     median_e = float(np.median(energies))
-    good = energies >= threshold_factor * median_e   # bool mask per band
+    good = energies >= threshold_factor * median_e
+    if noise_energies is not None and len(noise_energies) == n:
+        good = good & (energies >= snr_factor * (noise_energies + 1e-12))
 
     # Slide window: score = sum of energies in the window
     window_scores = np.array(
@@ -159,12 +174,10 @@ def find_best_window(
 
     best_score = window_scores[valid].max()
 
-    # Pick the window with the highest total energy (among valid windows
-    # whose score is at least prefer_high_factor x best_score).
-    # In the audible band we simply want the cleanest window, not necessarily
-    # the highest-frequency one.
+    # Among valid windows with acceptable SNR/energy, pick the HIGHEST-frequency
+    # index so the sound sits as close to the upper edge of hearing as possible.
     candidates = valid[window_scores[valid] >= prefer_high_factor * best_score]
-    best_idx = int(candidates[np.argmax(window_scores[candidates])])
+    best_idx = int(candidates[-1])
 
     band_width = band_centres[1] - band_centres[0]
     f_start = band_centres[best_idx] - band_width / 2
@@ -174,16 +187,34 @@ def find_best_window(
 
 def run_calibration(verbose: bool = True) -> dict:
     """
-    Play the probe sweep, record, analyse, pick the best band, return a
-    config dict.  Does NOT write to disk.
+    Measure ambient noise floor, play the high-edge probe sweep, record,
+    pick the highest usable band, and return a config dict.
     """
     if verbose:
-        print(f">>  Playing probe sweep  {SWEEP_F_START/1000:.0f} kHz -> "
-              f"{SWEEP_F_END/1000:.0f} kHz  ({SWEEP_DURATION_SEC:.1f} s)...")
-        print("   Keep quiet and avoid moving objects near the laptop.")
-        time.sleep(0.4)   # brief pause so the print flushes before audio
+        print(">>  Measuring ambient noise floor (stay quiet)...")
+        time.sleep(0.2)
 
-    sweep = generate_chirp(SWEEP_F_START, SWEEP_F_END, SWEEP_DURATION_SEC, SAMPLE_RATE)
+    silence = np.zeros(int(NOISE_RECORD_SEC * SAMPLE_RATE), dtype=np.float32)
+    noise_rec = audio_io.play_and_record(silence, SAMPLE_RATE, NOISE_RECORD_SEC)
+    _, noise_energies = compute_band_energies(
+        noise_rec, SAMPLE_RATE, SWEEP_F_START, SWEEP_F_END, BAND_WIDTH_HZ
+    )
+
+    if verbose:
+        print(f">>  Playing probe sweep  {SWEEP_F_START/1000:.0f} kHz -> "
+              f"{SWEEP_F_END/1000:.1f} kHz  ({SWEEP_DURATION_SEC:.1f} s)...")
+        print("   Keep quiet and avoid moving objects near the laptop.")
+        time.sleep(0.3)
+
+    sweep = generate_chirp(
+        SWEEP_F_START,
+        SWEEP_F_END,
+        SWEEP_DURATION_SEC,
+        SAMPLE_RATE,
+        mode="log_chirp",
+        gain=0.45,
+        tukey_alpha=0.2,
+    )
     recording = audio_io.play_and_record(sweep, SAMPLE_RATE, RECORD_DURATION_SEC)
 
     if verbose:
@@ -195,27 +226,34 @@ def run_calibration(verbose: bool = True) -> dict:
     )
 
     f_start, f_end, win_idx = find_best_window(
-        centres, energies, WINDOW_BANDS, THRESHOLD_FACTOR, PREFER_HIGH_FACTOR
+        centres,
+        energies,
+        WINDOW_BANDS,
+        THRESHOLD_FACTOR,
+        PREFER_HIGH_FACTOR,
+        noise_energies=noise_energies,
+        snr_factor=SNR_FACTOR,
     )
 
     if f_start is None:
         if verbose:
-            print("WARNING: Could not find a good band - using fallback config.")
+            print("WARNING: Could not find a good band above noise floor - using fallback config.")
         cfg = dict(FALLBACK_CONFIG)
         cfg["band_centres_hz"] = centres.tolist()
         cfg["band_energies"] = energies.tolist()
+        cfg["noise_energies"] = noise_energies.tolist()
         return cfg
 
     if verbose:
-        print(f"OK  Best band: {f_start/1000:.1f} kHz -> {f_end/1000:.1f} kHz")
+        print(f"OK  Best high-edge band: {f_start/1000:.1f} kHz -> {f_end/1000:.1f} kHz")
         print(">>  Measuring system latency...")
 
     # Emit a short click to find loopback system latency (OS DSP + buffer)
     click = np.zeros(int(0.4 * SAMPLE_RATE), dtype=np.float32)
-    click[100:132] = 0.9
+    click[100:132] = 0.5
     rec = audio_io.play_and_record(click, SAMPLE_RATE, 0.4)
     latency_s = float(np.argmax(np.abs(rec)) / SAMPLE_RATE)
-    
+
     if verbose:
         print(f"OK  System latency: {latency_s*1000:.1f} ms")
 
@@ -223,12 +261,15 @@ def run_calibration(verbose: bool = True) -> dict:
         "f_start": f_start,
         "f_end": f_end,
         "sample_rate": SAMPLE_RATE,
+        "signal_mode": "log_chirp",
+        "gain": 0.35,
         "calibrated": True,
         "latency_s": latency_s,
         "note": (f"auto-calibrated on {time.strftime('%Y-%m-%d %T')} - "
-                 f"best band {f_start/1000:.1f}-{f_end/1000:.1f} kHz"),
+                 f"best high-edge band {f_start/1000:.1f}-{f_end/1000:.1f} kHz"),
         "band_centres_hz": centres.tolist(),
         "band_energies": energies.tolist(),
+        "noise_energies": noise_energies.tolist(),
         "best_window_index": win_idx,
     }
     return cfg
