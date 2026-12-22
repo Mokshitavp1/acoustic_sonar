@@ -234,6 +234,81 @@ def play_and_record(
     return recording.flatten()
 
 
+def query_input_channels(input_device=None) -> int:
+    """Return the maximum number of input channels exposed by the default/given mic."""
+    try:
+        in_idx = input_device if input_device is not None else sd.default.device[0]
+        info = sd.query_devices(in_idx)
+        return int(info.get("max_input_channels", 1))
+    except Exception:
+        return 1
+
+
+def play_and_record_stereo(
+    signal: np.ndarray,
+    sample_rate: int,
+    record_duration_sec: float,
+    *,
+    raw: bool = True,
+) -> tuple[np.ndarray, bool]:
+    """
+    Play ``signal`` while recording stereo (2-channel) if the input device
+    supports it.
+
+    Returns
+    -------
+    (recording, is_stereo)
+        recording : shape (N, 2) float32 when stereo succeeded, else (N,) float32.
+        is_stereo : True if 2 distinct input channels were captured.
+    """
+    max_in = query_input_channels()
+    if max_in < 2:
+        return play_and_record(signal, sample_rate, record_duration_sec, raw=raw), False
+
+    signal = np.asarray(signal, dtype=np.float32)
+    record_frames = int(record_duration_sec * sample_rate)
+    if record_frames > signal.shape[0]:
+        padded = np.zeros(record_frames, dtype=np.float32)
+        padded[: signal.shape[0]] = signal
+    else:
+        padded = signal[:record_frames]
+
+    def _try_stereo(extra_settings=None):
+        rec = sd.playrec(
+            padded.reshape(-1, 1),
+            samplerate=sample_rate,
+            channels=2,
+            extra_settings=extra_settings,
+        )
+        sd.wait()
+        return rec.astype(np.float32)
+
+    rec = None
+    if raw and sys.platform == "win32":
+        settings = _wasapi_exclusive_settings()
+        if settings is not None:
+            try:
+                rec = _try_stereo(extra_settings=settings)
+            except (sd.PortAudioError, Exception):
+                rec = None
+
+    if rec is None:
+        try:
+            rec = _try_stereo()
+        except (sd.PortAudioError, Exception):
+            # Fall back to mono cleanly on any driver quirk.
+            return play_and_record(signal, sample_rate, record_duration_sec, raw=raw), False
+
+    if rec.ndim == 2 and rec.shape[1] >= 2:
+        diff = float(np.max(np.abs(rec[:, 0] - rec[:, 1])))
+        if diff > 1e-6:
+            return rec[:, :2], True
+        # Driver returned duplicated mono on both channels.
+        return rec[:, 0], False
+
+    return rec.flatten(), False
+
+
 def save_wav(filename: str, signal: np.ndarray, sample_rate: int) -> None:
     """
     Save a numpy audio array as a .wav file.
