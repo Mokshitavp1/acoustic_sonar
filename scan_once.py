@@ -97,12 +97,11 @@ def compute_beamforming_grid(
     ref = burst_start + int(np.argmax(mono_env[burst_start:burst_end]))
     t0_sec = float(lags[ref] / sample_rate)
 
-    # Smooth analytic envelopes for coherent + envelope delay-and-sum.
+    # Smooth analytic envelopes eliminate carrier grating lobes (at 14 kHz,
+    # lambda ~2.4 cm < typical 6.5 cm laptop mic spacing, so raw carrier
+    # phase steering aliases into multiple false lobes).
     env_l = np.abs(hilbert(corr_l))
     env_r = np.abs(hilbert(corr_r))
-    # Suppress carrier phase cancellation by steering the analytic signals.
-    ana_l = hilbert(corr_l)
-    ana_r = hilbert(corr_r)
 
     ranges_m = np.linspace(min_range_m, max_range_m, num_ranges)
     angles_deg = np.linspace(-angle_limit_deg, angle_limit_deg, num_angles)
@@ -110,7 +109,7 @@ def compute_beamforming_grid(
 
     # Center sample offset for each range r
     base_delays = (2.0 * ranges_m / SPEED_OF_SOUND) * sample_rate
-    # Differential sample offset across the two mics for each angle theta
+    # Differential sample offset across the two mics for each angle theta.
     # Positive angle = right side -> sound arrives at RIGHT mic slightly earlier.
     itd_samples = (mic_spacing_m * np.sin(angles_rad) / SPEED_OF_SOUND) * sample_rate
 
@@ -119,20 +118,11 @@ def compute_beamforming_grid(
 
     sample_axis = np.arange(corr_l.size, dtype=np.float64)
 
-    # Interpolate complex analytic correlation at steered fractional indices
-    re_l = np.interp(idx_l, sample_axis, ana_l.real, left=0.0, right=0.0)
-    im_l = np.interp(idx_l, sample_axis, ana_l.imag, left=0.0, right=0.0)
-    re_r = np.interp(idx_r, sample_axis, ana_r.real, left=0.0, right=0.0)
-    im_r = np.interp(idx_r, sample_axis, ana_r.imag, left=0.0, right=0.0)
-
-    # Combine coherent beamformer magnitude with geometric envelope mean for
-    # smooth, crisp contour lines without excessive grating ripples.
-    coherent = np.sqrt((re_l + re_r) ** 2 + (im_l + im_r) ** 2) * 0.5
-    env_mean = np.sqrt(
-        np.interp(idx_l, sample_axis, env_l, left=0.0, right=0.0)
-        * np.interp(idx_r, sample_axis, env_r, left=0.0, right=0.0)
-    )
-    energy = 0.7 * coherent + 0.3 * env_mean
+    # Envelope delay-and-sum product: peaks uniquely at the true (range, angle)
+    # with zero spatial aliasing grating lobes.
+    e_l = np.interp(idx_l, sample_axis, env_l, left=0.0, right=0.0)
+    e_r = np.interp(idx_r, sample_axis, env_r, left=0.0, right=0.0)
+    energy = np.sqrt(e_l * e_r)
 
     # Mild range compensation (acoustic echoes fall off with distance).
     range_gain = np.power(ranges_m / min_range_m, 0.55)[:, None]
