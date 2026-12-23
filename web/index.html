@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ECHOFORM — Acoustic Room Mesh</title>
+  <style>
+    :root {
+      --bg: #02060c;
+      --panel: rgba(6, 18, 32, 0.72);
+      --border: rgba(0, 229, 255, 0.22);
+      --cyan: #00e8ff;
+      --ice: #b8f6ff;
+      --mint: #38ffb8;
+      --muted: #6ea4bd;
+      --text: #e6f9ff;
+      --warn: #ffbe55;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #canvas-host {
+      position: fixed; inset: 0;
+      cursor: grab;
+    }
+    #canvas-host:active { cursor: grabbing; }
+
+    /* Subtle radial vignette for cinema depth */
+    .vignette {
+      position: fixed; inset: 0; pointer-events: none;
+      background: radial-gradient(circle at 50% 48%, transparent 45%, rgba(0, 3, 8, 0.72) 100%);
+    }
+
+    /* Floating 3D->2D distance labels */
+    #labels-layer {
+      position: fixed; inset: 0; pointer-events: none; overflow: hidden;
+    }
+    .echo-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--ice);
+      background: rgba(2, 12, 24, 0.68);
+      border: 1px solid rgba(0, 232, 255, 0.35);
+      border-radius: 999px;
+      backdrop-filter: blur(4px);
+      white-space: nowrap;
+      transition: opacity 0.25s ease;
+      text-shadow: 0 0 8px rgba(0, 232, 255, 0.6);
+    }
+
+    /* Top HUD */
+    .hud-top {
+      position: fixed; top: 20px; left: 24px; right: 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      pointer-events: none;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 12px;
+      pointer-events: auto;
+    }
+    .brand-mark {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 14px var(--cyan), 0 0 28px rgba(0, 232, 255, 0.5);
+    }
+    .brand h1 {
+      font-size: 15px; font-weight: 700; letter-spacing: 0.24em;
+      color: var(--text);
+    }
+    .brand-sub {
+      font-size: 11px; color: var(--muted); letter-spacing: 0.08em;
+    }
+
+    .status-group {
+      display: flex; align-items: center; gap: 10px;
+      pointer-events: auto;
+    }
+    .pill {
+      padding: 5px 12px;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.09em;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--ice);
+      backdrop-filter: blur(10px);
+    }
+    .pill.demo { color: var(--warn); border-color: rgba(255, 190, 85, 0.45); }
+    .pill.stereo { color: var(--mint); border-color: rgba(56, 255, 184, 0.45); }
+
+    /* Intro message centered before first scan */
+    #intro-overlay {
+      position: fixed; left: 50%; top: 44%; transform: translate(-50%, -50%);
+      text-align: center; pointer-events: none;
+      transition: opacity 0.6s ease, transform 0.6s ease;
+    }
+    #intro-overlay.hidden { opacity: 0; transform: translate(-50%, -44%); }
+    #intro-overlay p {
+      font-size: 14px; color: var(--muted); letter-spacing: 0.04em;
+      max-width: 420px; line-height: 1.55; margin-top: 8px;
+    }
+    #intro-overlay .intro-title {
+      font-size: 28px; font-weight: 300; letter-spacing: 0.14em;
+      color: var(--text);
+      text-shadow: 0 0 24px rgba(0, 232, 255, 0.35);
+    }
+
+    /* Toast feedback */
+    #toast {
+      position: fixed; top: 68px; left: 50%; transform: translateX(-50%);
+      padding: 8px 16px; border-radius: 999px;
+      font-size: 12px; color: var(--ice);
+      background: rgba(6, 22, 38, 0.88);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    #toast.show { opacity: 1; }
+    #toast.err { color: #ff9c9c; border-color: rgba(255, 120, 120, 0.5); }
+
+    /* Bottom Dock */
+    .dock {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 8px;
+      padding: 7px 9px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+    }
+
+    button {
+      font-family: inherit; cursor: pointer;
+      border: none; outline: none; background: transparent;
+      color: var(--ice);
+    }
+    .btn-scan {
+      padding: 10px 26px;
+      border-radius: 999px;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.16em;
+      color: #02101a;
+      background: linear-gradient(135deg, #00e8ff, #38ffb8);
+      box-shadow: 0 0 22px rgba(0, 232, 255, 0.42);
+      transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+    }
+    .btn-scan:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 0 30px rgba(0, 232, 255, 0.65);
+    }
+    .btn-scan:disabled { opacity: 0.6; cursor: wait; transform: none; }
+
+    .btn-ghost {
+      padding: 9px 14px;
+      border-radius: 999px;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.1em;
+      color: var(--muted);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .btn-ghost:hover { color: var(--text); background: rgba(0, 232, 255, 0.1); }
+    .btn-ghost.active {
+      color: var(--cyan);
+      background: rgba(0, 232, 255, 0.14);
+      border: 1px solid rgba(0, 232, 255, 0.28);
+    }
+
+    .divider {
+      width: 1px; height: 22px; background: rgba(0, 232, 255, 0.16);
+    }
+
+    /* Settings Drawer */
+    #settings {
+      position: fixed; bottom: 86px; right: 24px;
+      width: 270px; padding: 16px 18px;
+      background: rgba(5, 16, 28, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      backdrop-filter: blur(16px);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+      display: none;
+    }
+    #settings.open { display: block; }
+    #settings h3 {
+      font-size: 11px; letter-spacing: 0.16em; color: var(--cyan);
+      margin-bottom: 12px; text-transform: uppercase;
+    }
+    .field { margin-bottom: 11px; }
+    .field label {
+      display: flex; justify-content: space-between;
+      font-size: 11px; color: var(--muted); margin-bottom: 4px;
+    }
+    .field label span { color: var(--ice); font-weight: 600; }
+    .field input[type="range"] { width: 100%; accent-color: var(--cyan); }
+    .field select {
+      width: 100%; padding: 6px 8px;
+      background: rgba(2, 10, 20, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text); font-size: 12px;
+    }
+    .settings-note {
+      font-size: 10.5px; color: var(--muted); line-height: 1.45; margin-top: 8px;
+    }
+
+    /* Hint bottom left */
+    .hint {
+      position: fixed; bottom: 28px; left: 24px;
+      font-size: 10.5px; color: rgba(110, 164, 189, 0.65);
+      letter-spacing: 0.06em; pointer-events: none;
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-host"></div>
+  <div class="vignette"></div>
+  <div id="labels-layer"></div>
+
+  <div class="hud-top">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div>
+        <h1>ECHOFORM</h1>
+        <div class="brand-sub" id="metrics-line">Laptop acoustic room scan · 100% local</div>
+      </div>
+    </div>
+    <div class="status-group">
+      <div class="pill" id="mode-pill">IDLE</div>
+    </div>
+  </div>
+
+  <div id="intro-overlay">
+    <div class="intro-title">SEE WITH SOUND</div>
+    <p>Emit one soft swoosh from your laptop speaker to reconstruct a glowing 3D acoustic silhouette of the room ahead.</p>
+  </div>
+
+  <div id="toast"></div>
+
+  <div class="hint">Drag to orbit · Scroll to zoom</div>
+
+  <div class="dock">
+    <button class="btn-scan" id="btn-scan">SCAN</button>
+    <div class="divider"></div>
+    <button class="btn-ghost active" id="btn-view-3d">3D</button>
+    <button class="btn-ghost" id="btn-view-top">TOP</button>
+    <button class="btn-ghost" id="btn-demo">SAMPLE</button>
+    <button class="btn-ghost" id="btn-live">LIVE</button>
+    <button class="btn-ghost" id="btn-settings" title="Settings">⚙</button>
+  </div>
+
+  <div id="settings">
+    <h3>Scan Settings</h3>
+    <div class="field">
+      <label>Scan precision</label>
+      <select id="opt-pings">
+        <option value="3" selected>3-ping consensus (accurate)</option>
+        <option value="1">1-ping instant (single swoosh)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Signal style</label>
+      <select id="opt-mode">
+        <option value="log_chirp" selected>Soft exponential chirp</option>
+        <option value="noise_woosh">Airy noise woosh</option>
+        <option value="linear_chirp">Linear chirp</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Frequency band <span id="lbl-band">12–16 kHz</span></label>
+      <input type="range" id="opt-fstart" min="6000" max="15000" step="1000" value="12000" />
+    </div>
+    <div class="field">
+      <label>Swoosh duration <span id="lbl-dur">180 ms</span></label>
+      <input type="range" id="opt-dur" min="80" max="300" step="20" value="180" />
+    </div>
+    <div class="field">
+      <label>Volume (gain) <span id="lbl-gain">0.35</span></label>
+      <input type="range" id="opt-gain" min="0.10" max="0.80" step="0.05" value="0.35" />
+    </div>
+    <div class="field">
+      <label>Sensitivity <span id="lbl-sens">0.14</span></label>
+      <input type="range" id="opt-sens" min="0.06" max="0.35" step="0.02" value="0.14" />
+    </div>
+    <div class="field">
+      <label>Mic spacing <span id="lbl-space">6.5 cm</span></label>
+      <input type="range" id="opt-space" min="3.0" max="12.0" step="0.5" value="6.5" />
+    </div>
+    <div class="settings-note">
+      Audio is processed entirely inside your browser and never leaves your laptop. Turn off system Noise Suppression if echoes look weak.
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
