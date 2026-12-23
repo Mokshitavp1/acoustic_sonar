@@ -99,7 +99,9 @@ def estimate_azimuth_deg(
     peak_lag = _parabolic_peak(xcorr, best_idx) - float(lags.size // 2)
 
     itd_sec = peak_lag / float(eff_rate)
-    sin_theta = np.clip((itd_sec * SPEED_OF_SOUND) / mic_spacing_m, -0.996, 0.996)
+    # Positive angle = right side -> right mic receives echo earlier (negative lag
+    # in correlate(seg_r, seg_l)), so negate to match left (-)/right (+) convention.
+    sin_theta = np.clip((-itd_sec * SPEED_OF_SOUND) / mic_spacing_m, -0.996, 0.996)
     angle_deg = float(np.degrees(np.arcsin(sin_theta)))
 
     # Clamp extreme grazing angles for clean blueprint plotting.
